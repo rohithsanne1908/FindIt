@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Build output
+dist/
+build/
+
+# Logs
+*.log
+
+# Testing
+coverage/
+
+# Uploaded files
+server/uploads/
+
+# IDE and AI workspace
+.vscode/
+.code0/
+.codezero/
+
+# Operating system files
+.DS_Store
+Thumbs.db
