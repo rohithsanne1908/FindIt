@@ -1,6 +1,7 @@
 import cors from "cors";
 import express from "express";
 import helmet from "helmet";
+import authRoutes from "./routes/authRoutes.js";
 
 const app = express();
 
@@ -12,6 +13,16 @@ app.get("/api/health", (req, res) => {
   res.json({
     success: true,
     message: "FindIt API is running",
+  });
+});
+
+app.use("/api/auth", authRoutes);
+
+app.use((error, req, res, next) => {
+  console.error("Request failed");
+  res.status(500).json({
+    success: false,
+    message: "Internal server error",
   });
 });
 
