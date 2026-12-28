@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "node --test",
+    "backfill:item-locations": "node src/scripts/backfillItemLocations.js",
     "dev": "node --watch src/server.js",
     "start": "node src/server.js"
   },
