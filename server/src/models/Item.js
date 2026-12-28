@@ -84,6 +84,7 @@ itemSchema.index({ type: 1, category: 1, status: 1, createdAt: -1, _id: -1 });
 itemSchema.index({ reportedBy: 1, createdAt: -1, _id: -1 });
 itemSchema.index({ createdAt: -1, _id: -1 });
 itemSchema.index({ locationKey: 1, createdAt: -1, _id: -1 });
+itemSchema.index({ status: 1, type: 1, category: 1, incidentDate: 1, _id: 1 });
 
 const Item = mongoose.model("Item", itemSchema);
 

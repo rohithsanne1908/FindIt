@@ -358,3 +358,306 @@ test("all fixed item categories are accepted", async () => {
     assert.equal(response.status, 201, `category ${category}`);
   }
 });
+
+test("item matching requires authentication, validates IDs, and verifies ownership", async () => {
+  const source = await Item.create({ ...report(), reportedBy: owner._id });
+
+  const unauthorized = await request(app).get(`/api/items/${source.id}/matches`);
+  assert.equal(unauthorized.status, 401);
+
+  const forbidden = await request(app)
+    .get(`/api/items/${source.id}/matches`)
+    .set(authenticated(otherToken));
+  assert.equal(forbidden.status, 403);
+
+  const invalid = await request(app)
+    .get("/api/items/not-an-object-id/matches")
+    .set(authenticated());
+  assert.equal(invalid.status, 400);
+
+  const missing = await request(app)
+    .get(`/api/items/${new mongoose.Types.ObjectId()}/matches`)
+    .set(authenticated());
+  assert.equal(missing.status, 404);
+});
+
+test("lost-to-found matching returns public privacy-safe weighted matches", async () => {
+  const source = await Item.create({
+    ...report(),
+    reportedBy: owner._id,
+  });
+  await Item.create([
+    {
+      ...report({
+        title: "Blue backpack",
+        description: "A blue backpack with a notebook inside",
+        type: "found",
+      }),
+      incidentDate: "2026-06-01",
+      reportedBy: otherUser._id,
+    },
+    {
+      ...report({
+        title: "Blue backpack",
+        description: "A blue backpack with a notebook inside",
+        type: "found",
+        category: "Keys",
+      }),
+      incidentDate: "2026-06-01",
+      reportedBy: otherUser._id,
+    },
+  ]);
+
+  const response = await request(app)
+    .get(`/api/items/${source.id}/matches`)
+    .set(authenticated());
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.matches.length, 1);
+  const match = response.body.matches[0];
+  assert.equal(match.score, 100);
+  assert.equal(match.matchLevel, "strong");
+  assert.equal("reportedBy" in match.item, false);
+  assert.equal("locationKey" in match.item, false);
+  assert.equal("email" in match.item, false);
+  assert.deepEqual(Object.keys(match.scoreBreakdown), [
+    "title",
+    "category",
+    "description",
+    "location",
+    "incidentDate",
+  ]);
+});
+
+test("found-to-lost matching rejects lost reports predating the found report", async () => {
+  const source = await Item.create({
+    ...report({ type: "found", title: "Found blue backpack" }),
+    reportedBy: owner._id,
+  });
+  await Item.create([
+    {
+      ...report({
+        title: "Blue backpack",
+        type: "lost",
+        incidentDate: "2026-06-02",
+      }),
+      reportedBy: otherUser._id,
+    },
+    {
+      ...report({
+        title: "Blue backpack",
+        type: "lost",
+        incidentDate: "2026-05-31",
+      }),
+      reportedBy: otherUser._id,
+    },
+  ]);
+
+  const response = await request(app)
+    .get(`/api/items/${source.id}/matches`)
+    .set(authenticated());
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.matches.length, 1);
+  assert.equal(response.body.matches[0].item.incidentDate.startsWith("2026-05-31"), true);
+});
+
+test("closed sources return an empty match list and are not automatically changed", async () => {
+  const source = await Item.create({
+    ...report({ status: "resolved" }),
+    reportedBy: owner._id,
+  });
+  await Item.create({
+    ...report({ type: "found" }),
+    reportedBy: otherUser._id,
+  });
+
+  const response = await request(app)
+    .get(`/api/items/${source.id}/matches`)
+    .set(authenticated());
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.matches, []);
+  assert.equal((await Item.findById(source.id)).status, "resolved");
+});
+
+test("candidate eligibility excludes same-user, same-type, wrong-category and resolved candidates", async () => {
+  const source = await Item.create({
+    ...report({ incidentDate: "2026-06-01" }),
+    reportedBy: owner._id,
+  });
+  await Item.create([
+    { ...report({ title: "Owner lost", incidentDate: "2026-06-01" }), reportedBy: owner._id },
+    { ...report({ title: "Wrong category", category: "Keys", type: "found" }), reportedBy: otherUser._id },
+    { ...report({ title: "Resolved", type: "found", status: "resolved" }), reportedBy: otherUser._id },
+    { ...report({ title: "Predating", type: "found", incidentDate: "2026-05-31" }), reportedBy: otherUser._id },
+  ]);
+
+  const response = await request(app)
+    .get(`/api/items/${source.id}/matches`)
+    .set(authenticated());
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.matches, []);
+});
+
+test("matching is capped at ten results and is deterministically ordered", async () => {
+  const source = await Item.create({
+    ...report({ incidentDate: "2026-06-01" }),
+    reportedBy: owner._id,
+  });
+  await Item.insertMany(
+    Array.from({ length: 12 }, (_, index) => ({
+      ...report({
+        title: "Blue backpack",
+        description: "A blue backpack with a notebook inside",
+        type: "found",
+        incidentDate: "2026-06-01",
+      }),
+      reportedBy: otherUser._id,
+    })),
+  );
+
+  const first = await request(app).get(`/api/items/${source.id}/matches`).set(authenticated());
+  const second = await request(app).get(`/api/items/${source.id}/matches`).set(authenticated());
+
+  assert.equal(first.status, 200);
+  assert.equal(first.body.matches.length, 10);
+  assert.deepEqual(
+    first.body.matches.map(({ item }) => item._id),
+    second.body.matches.map(({ item }) => item._id),
+  );
+});
+
+test("candidate retrieval is capped at 500 eligible candidates", async () => {
+  const source = await Item.create({
+    ...report({ incidentDate: "2026-06-01" }),
+    reportedBy: owner._id,
+  });
+  await Item.insertMany([
+    ...Array.from({ length: 10 }, (_, index) => ({
+      ...report({
+        title: "Blue backpack",
+        description: "A blue backpack with a notebook inside",
+        type: "found",
+        incidentDate: "2026-06-01",
+      }),
+      reportedBy: otherUser._id,
+    })),
+    ...Array.from({ length: 490 }, (_, index) => ({
+      ...report({
+        title: `Low candidate ${index}`,
+        description: "Nothing in common",
+        type: "found",
+        incidentDate: "2026-06-01",
+      }),
+      reportedBy: otherUser._id,
+    })),
+  ]);
+  const outsideFirst500 = await Item.create({
+    ...report({
+      title: "Blue backpack",
+      description: "A blue backpack with a notebook inside",
+      type: "found",
+      incidentDate: "2026-06-02",
+    }),
+    reportedBy: otherUser._id,
+  });
+
+  const response = await request(app)
+    .get(`/api/items/${source.id}/matches`)
+    .set(authenticated());
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.matches.length, 10);
+  assert.equal(
+    response.body.matches.some(({ item }) => item._id === outsideFirst500.id),
+    false,
+  );
+});
+
+test("matching queries use the compound index without blocking sorts in both directions", async () => {
+  await Item.create({
+    ...report({ incidentDate: "2026-06-01" }),
+    reportedBy: owner._id,
+  });
+  await Item.create({
+    ...report({ type: "found", incidentDate: "2026-06-02" }),
+    reportedBy: otherUser._id,
+  });
+
+  const source = await Item.findOne({ reportedBy: owner._id }).select("+reportedBy");
+  const baseFilter = {
+    status: "open",
+    category: source.category,
+    reportedBy: { $ne: source.reportedBy },
+  };
+
+  function assertNoBlockingSort(explanation) {
+    function containsStage(stage, name) {
+      if (!stage) {
+        return false;
+      }
+      if (stage.stage === name) {
+        return true;
+      }
+      if (stage.inputStage) {
+        return containsStage(stage.inputStage, name);
+      }
+      if (stage.inputStages) {
+        return stage.inputStages.some((inputStage) => containsStage(inputStage, name));
+      }
+      return false;
+    }
+
+    const winningPlan = explanation.queryPlanner?.winningPlan;
+    const serializedWinningPlan = JSON.stringify(winningPlan);
+    assert.equal(
+      serializedWinningPlan.includes("status_1_type_1_category_1_incidentDate_1__id_1"),
+      true,
+      serializedWinningPlan,
+    );
+    assert.equal(containsStage(winningPlan, "SORT"), false, serializedWinningPlan);
+    assert.equal(
+      containsStage(explanation.executionStats?.executionStages, "SORT"),
+      false,
+      JSON.stringify(explanation.executionStats?.executionStages),
+    );
+  }
+
+  const lostDirection = await Item.find({
+    ...baseFilter,
+    type: "found",
+    incidentDate: { $gte: source.incidentDate },
+  })
+    .sort({ incidentDate: 1, _id: 1 })
+    .limit(500)
+    .explain("executionStats");
+  assertNoBlockingSort(lostDirection);
+
+  const foundSource = await Item.findOne({ type: "found" }).select("+reportedBy");
+  const foundDirection = await Item.find({
+    ...baseFilter,
+    type: "lost",
+    incidentDate: { $lte: foundSource.incidentDate },
+  })
+    .sort({ incidentDate: -1, _id: -1 })
+    .limit(500)
+    .explain("executionStats");
+  assertNoBlockingSort(foundDirection);
+});
+
+test("matching requests are independently rate limited at 30 per minute", async () => {
+  const rateLimitedApp = express();
+  rateLimitedApp.use((req, res, next) => {
+    Object.defineProperty(req, "ip", { configurable: true, value: "198.51.100.89" });
+    next();
+  });
+  rateLimitedApp.use("/api/items", itemRoutes);
+
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    await request(rateLimitedApp).get("/api/items/not-an-object-id/matches");
+  }
+  const limited = await request(rateLimitedApp).get("/api/items/not-an-object-id/matches");
+  assert.equal(limited.status, 429);
+});

@@ -118,6 +118,80 @@ Fetch one report by MongoDB ObjectId. Public; authentication is not required.
 Malformed IDs return **400** and valid IDs with no matching report return
 **404**.
 
+### `GET /api/items/:id/matches`
+
+Find potentially corresponding lost or found reports for an owned report.
+Requires authentication and ownership of the source report. Malformed IDs return
+**400 Bad Request**, missing reports return **404 Not Found**, and reports owned
+by another user return **403 Forbidden**. A closed source report returns
+`{ "success": true, "matches": [] }` without changing its status.
+
+The endpoint examines only open reports of the opposite type, in the exact same
+category, reported by a different user. The source report is excluded. Lost
+sources consider found reports whose incident date is not earlier; found sources
+consider lost reports whose incident date is not later.
+
+```json
+{
+  "success": true,
+  "matches": [
+    {
+      "item": {
+        "_id": "665f1a2b3c4d5e6f708192a3",
+        "title": "Blue backpack",
+        "description": "A blue backpack with a notebook inside",
+        "type": "found",
+        "category": "Bags",
+        "location": "Central Library",
+        "incidentDate": "2026-06-01T00:00:00.000Z",
+        "status": "open",
+        "createdAt": "2026-06-01T12:00:00.000Z",
+        "updatedAt": "2026-06-01T12:00:00.000Z"
+      },
+      "score": 100,
+      "matchLevel": "strong",
+      "scoreBreakdown": {
+        "title": { "score": 100, "weight": 30, "weightedScore": 30 },
+        "category": { "score": 100, "weight": 25, "weightedScore": 25 },
+        "description": { "score": 100, "weight": 20, "weightedScore": 20 },
+        "location": { "score": 100, "weight": 15, "weightedScore": 15 },
+        "incidentDate": { "score": 100, "weight": 10, "weightedScore": 10 }
+      }
+    }
+  ]
+}
+```
+
+Scores use normalized unique-token Dice similarity for title and description,
+exact category matching, normalized exact location matching, and incident-date
+proximity:
+
+| Component | Weight | Rule |
+|---|---:|---|
+| Title | 30% | Unicode NFKC, lowercase, punctuation removal, whitespace normalization, stop-word removal, then unique-token Dice similarity |
+| Category | 25% | 100 for exact category; category equality is required for candidate eligibility |
+| Description | 20% | Same normalized unique-token Dice similarity as title |
+| Location | 15% | 100 for normalized exact equality, otherwise 0 |
+| Incident date | 10% | 100 on the same day, decreasing linearly to 0 at 30 or more days |
+
+Stop-word removal applies only to text similarity tokenization. Location
+normalization uses Unicode NFKC, trimming, whitespace collapse and lowercase
+conversion. Final scores are rounded integers clamped to 0–100:
+
+- **Strong match:** 80–100
+- **Possible match:** 60–79
+- Scores below 60 are excluded
+
+Candidate retrieval is at most 500 reports, ordered by nearest incident date
+with `_id` as a deterministic tie-breaker. The response contains at most 10
+matches, sorted by descending final score and then incident-date distance and
+`_id` deterministically. Matching is rate limited independently at **30 requests
+per minute per IP**.
+
+Matching items expose only public item fields. Reporter information and
+`locationKey` are never returned. Scores represent text and date similarity, not
+probability or proof of ownership; they do not resolve or change report status.
+
 ### `PATCH /api/items/:id`
 
 Update an owned report. Requires authentication and ownership. Send a non-empty
@@ -164,7 +238,7 @@ Common errors:
 | `401` | Missing or invalid authentication on a protected endpoint |
 | `403` | The authenticated user does not own the report |
 | `404` | A valid item ID has no corresponding report |
-| `429` | Public browse rate limit exceeded |
+| `429` | Public browse or matching rate limit exceeded |
 | `500` | Unexpected or database error; response uses a generic message |
 
 ### Public response privacy
@@ -186,6 +260,8 @@ The item collection defines indexes for:
 - `reportedBy` plus the descending browse sort, for personal reports.
 - `type`, `category`, and `status` plus the descending browse sort, for
   combined equality filters.
+- `status`, `type`, `category`, `incidentDate`, and `_id`, for
+  matching candidate eligibility and incident-date ordering.
 
 The internal `locationKey` is generated from the submitted location using the
 same normalization used by query filtering. Existing reports need this field
@@ -228,5 +304,5 @@ $env:MONGOMS_VERSION = "8.0.40"
 npm --prefix server test
 ```
 
-**Verified result: 19 tests passed, 0 failed.** Tests use an isolated
+**Verified result: 32 tests passed, 0 failed.** Tests use an isolated
 `MongoMemoryServer` database; they do not connect to live Atlas.

@@ -5,6 +5,7 @@ import {
   itemQuerySchema,
   updateItemSchema,
 } from "../validators/itemSchemas.js";
+import { findItemMatches } from "../services/itemMatchingService.js";
 
 const publicItemFields = [
   "_id",
@@ -117,6 +118,58 @@ export async function getItem(req, res, next) {
       return res.status(404).json({ success: false, message: "Item not found" });
     }
     return res.json({ success: true, item: toPublicItem(item) });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getItemMatches(req, res, next) {
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid item id" });
+  }
+
+  try {
+    const ownedItem = await findOwnedItem(req, res);
+    if (!ownedItem) {
+      return;
+    }
+
+    const matches = await findItemMatches(ownedItem);
+    return res.json({
+      success: true,
+      matches: matches.map(({ item, score, matchLevel, scoreBreakdown }) => ({
+        item: toPublicItem(item),
+        score,
+        matchLevel,
+        scoreBreakdown: {
+          title: {
+            score: scoreBreakdown.title,
+            weight: 30,
+            weightedScore: Number((scoreBreakdown.title * 0.30).toFixed(2)),
+          },
+          category: {
+            score: scoreBreakdown.category,
+            weight: 25,
+            weightedScore: Number((scoreBreakdown.category * 0.25).toFixed(2)),
+          },
+          description: {
+            score: scoreBreakdown.description,
+            weight: 20,
+            weightedScore: Number((scoreBreakdown.description * 0.20).toFixed(2)),
+          },
+          location: {
+            score: scoreBreakdown.location,
+            weight: 15,
+            weightedScore: Number((scoreBreakdown.location * 0.15).toFixed(2)),
+          },
+          incidentDate: {
+            score: scoreBreakdown.incidentDate,
+            weight: 10,
+            weightedScore: Number((scoreBreakdown.incidentDate * 0.10).toFixed(2)),
+          },
+        },
+      })),
+    });
   } catch (error) {
     return next(error);
   }
