@@ -4,11 +4,12 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import request from "supertest";
-import { MongoMemoryServer } from "mongodb-memory-server";
+import { MongoMemoryReplSet } from "mongodb-memory-server";
 import app from "../src/app.js";
 import Item from "../src/models/Item.js";
 import itemRoutes from "../src/routes/itemRoutes.js";
 import { backfillItemLocations } from "../src/scripts/backfillItemLocations.js";
+import { initializeClaimIndexes } from "../src/services/claimService.js";
 import User from "../src/models/User.js";
 
 process.env.JWT_SECRET = "findit-item-test-secret-with-at-least-32-chars";
@@ -53,8 +54,9 @@ function authenticated(token = ownerToken) {
 }
 
 before(async () => {
-  mongo = await MongoMemoryServer.create();
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mongo.getUri(), { dbName: "findit-item-tests" });
+  await initializeClaimIndexes();
   owner = await User.create({
     name: "Report Owner",
     email: "owner@example.com",

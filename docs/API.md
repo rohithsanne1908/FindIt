@@ -17,7 +17,8 @@ Items have a `type` of `lost` or `found`, one of these fixed categories:
 - `Other`
 
 New reports always have status `open`. Owners may change status to `resolved`
-with `PATCH`. Clients cannot set `reportedBy` or set the initial status.
+with `PATCH` only when no active claim prevents it. Clients cannot set
+`reportedBy` or set the initial status.
 
 ### `POST /api/items`
 
@@ -213,7 +214,8 @@ item fields shown above.
 ### `DELETE /api/items/:id`
 
 Delete an owned report. Requires authentication and ownership. Returns **200
-OK**:
+OK** when no claim history refers to the report. Deletion returns **409 Conflict**
+when it would orphan a claim or a linked lost report:
 
 ```json
 {
@@ -221,6 +223,133 @@ OK**:
   "message": "Item deleted"
 }
 ```
+
+## Ownership claims and handover
+
+Smart matching only compares report text, category, location, and dates. A
+match score is never proof of ownership and does not approve a claim.
+
+### `POST /api/items/:id/claims`
+
+Submit a claim for another user's open found item. Requires authentication.
+Evidence is private and is visible only to the claimant and the owner of the
+found item. Provide relevant details that help distinguish ownership; never
+submit passwords, government identification numbers, or unrelated sensitive
+information. Unknown fields are rejected.
+
+```json
+{
+  "lostReportId": "665f1a2b3c4d5e6f708192a4",
+  "evidence": {
+    "ownershipEvidence": "There is a tear beside the left zipper.",
+    "identifyingDetails": {
+      "distinctiveFeatures": "A blue thread is sewn into the inside seam.",
+      "contents": "It contains a sketchbook with a green elastic strap."
+    }
+  }
+}
+```
+
+`lostReportId` is optional. If supplied, the report must belong to the
+authenticated claimant, be an open `lost` report, have the same category, and
+have an incident date no later than the found report. The evidence text is
+20–2,000 characters; `distinctiveFeatures` and `contents` are each limited to
+1,000 characters, and `identifyingMark` to 500 characters.
+
+Successful submission returns **201 Created** with `{ "success": true,
+"claim": { ... } }`. Self-claims, resolved/non-found reports, and duplicate
+active claims are rejected. Unique-index and state races return **409 Conflict**.
+
+### Claim lists
+
+- `GET /api/claims/mine` lists only the authenticated claimant's submissions.
+- `GET /api/items/:id/claims` lists claims received for a found item owned by
+  the authenticated finder.
+
+Both require authentication and support optional `status` plus `page` and
+`limit` pagination. `page` defaults to 1 and is capped at 100; `limit` defaults
+to 10 and is capped at 50. Both responses include a `claims` array and
+`pagination` object (`page`, `limit`, `total`, `pages`). Evidence is included
+only for these authorized parties. Neither list exposes internal active
+markers, coordination revisions, password hashes, or unrelated user data.
+
+### Claim decisions and handover
+
+All following endpoints require authentication and return a consistent
+`{ "success": true, "claim": { ... } }` response:
+
+| Endpoint | Authorized party | Effect |
+|---|---|---|
+| `POST /api/claims/:claimId/approve` | Finder | Approves a pending claim and reserves the found item |
+| `POST /api/claims/:claimId/reject` | Finder | Rejects a pending claim; optional body `{ "reason": "..." }` |
+| `POST /api/claims/:claimId/withdraw` | Claimant | Withdraws a pending claim |
+| `POST /api/claims/:claimId/cancellation` | Claimant or finder | Cancels an approved claim after failed handover; optional reason |
+| `POST /api/claims/:claimId/handover-confirmation` | Claimant or finder | Requires `{ "confirm": true }` to record an explicit handover confirmation |
+
+Allowed transitions are `pending` to `approved`, `rejected`, or `withdrawn`;
+`approved` to `completed` after both parties confirm, or to `cancelled` using
+the cancellation rules. Repeated or invalid transitions return **400**. Only
+one claim can be approved per found item and linked lost report. A handover is
+complete only after both claimant and finder confirm; the same transaction
+completes the claim, resolves the found report and its still-valid linked lost
+report, and rejects other pending claims for that found item with a
+system-generated reason. It also rejects pending claims on other found items
+that reference the now-resolved linked lost report. Those other found items
+remain open. One party's confirmation alone does not resolve either report.
+
+If no handover confirmation has been recorded, either party may cancel an
+approved claim. Once either party has confirmed, cancellation requires both
+parties to consent through the cancellation endpoint. The first consent records
+the request while the claim remains approved; the second consent cancels it and
+releases the approval reservation. Cancellation metadata and claim history are
+retained; the reports remain open.
+
+While any claim is pending or approved, neither the found report nor a linked
+lost report can be updated, resolved, or deleted. Reports with claim history
+cannot be deleted. These conflicts return **409** and avoid invalidating
+evidence or orphaning claim history. An approved claim cannot be resolved by
+directly patching item status; both handover confirmations are required.
+
+Claim reads are limited to **60 requests per minute per IP**, and claim writes
+to **60 requests per minute per IP**. The in-memory rate limits are per server
+process, consistent with the existing item limiters. Claim service requests
+return **503** until the required unique indexes finish initializing.
+
+## Claim persistence and consistency
+
+Claim transitions and related found/lost report writes run in MongoDB
+transactions, so MongoDB must run as a replica set. The server creates and
+awaits the claim indexes before accepting claim requests; index initialization
+failure prevents startup, and the claim routes remain unavailable while
+indexes are not ready. Tests use isolated `MongoMemoryReplSet` instances and do
+not connect to Atlas.
+
+The claim collection has unique partial indexes for:
+
+- `(foundItem, claimant)` while `active` is true, preventing duplicate active
+  claims by one claimant for one found item.
+- `foundItem` while status is `approved`, allowing one approval reservation
+  per found item.
+- `lostReport` while status is `approved` and the field is a BSON ObjectId,
+  preventing one linked lost report from backing multiple approved claims
+  while allowing missing and explicit `null` references.
+
+The lost-report index filter changed from `$exists: true` to BSON ObjectId type
+matching. Existing deployments must manually inspect and migrate the
+`lostReport_1` index before rollout: pause claim writes, check for duplicate
+approved claims referencing the same ObjectId, drop the old index, create the
+unique index with
+`{ status: "approved", lostReport: { $type: "objectId" } }`, and verify its
+definition before resuming writes. Do not rely on application startup to drop
+or replace a live index; an existing index with the old options may prevent
+index initialization until this migration is performed.
+
+`active` is an internal marker maintained as true only for `pending` and
+`approved`; every terminal transition stores it as false in the same
+transaction. Claim evidence, user references, active markers and item
+coordination revisions are excluded by default and never returned by public
+item APIs. Private claim evidence is returned only to the claimant or the
+owner of the associated found item.
 
 ### Authentication, ownership, and errors
 
@@ -239,6 +368,8 @@ Common errors:
 | `403` | The authenticated user does not own the report |
 | `404` | A valid item ID has no corresponding report |
 | `429` | Public browse or matching rate limit exceeded |
+| `409` | A claim or item mutation conflicts with an active claim or concurrent state change |
+| `503` | Claim indexes are not ready to serve requests |
 | `500` | Unexpected or database error; response uses a generic message |
 
 ### Public response privacy
@@ -304,5 +435,7 @@ $env:MONGOMS_VERSION = "8.0.40"
 npm --prefix server test
 ```
 
-**Verified result: 32 tests passed, 0 failed.** Tests use an isolated
-`MongoMemoryServer` database; they do not connect to live Atlas.
+**Verified result: 55 tests passed, 0 failed.** All 34 pre-existing tests remain
+in the suite; the affected item and new claim integration fixtures use isolated
+`MongoMemoryReplSet` instances for transactions. Other isolated tests use
+`MongoMemoryServer`. No test connects to live Atlas.

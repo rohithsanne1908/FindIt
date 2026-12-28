@@ -3,6 +3,7 @@ import express from "express";
 import helmet from "helmet";
 import authRoutes from "./routes/authRoutes.js";
 import itemRoutes from "./routes/itemRoutes.js";
+import claimRoutes from "./routes/claimRoutes.js";
 
 const app = express();
 
@@ -19,6 +20,7 @@ app.get("/api/health", (req, res) => {
 
 app.use("/api/auth", authRoutes);
 app.use("/api/items", itemRoutes);
+app.use("/api/claims", claimRoutes);
 
 app.use((error, req, res, next) => {
   console.error("Request failed");

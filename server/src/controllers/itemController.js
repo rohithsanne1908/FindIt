@@ -6,6 +6,11 @@ import {
   updateItemSchema,
 } from "../validators/itemSchemas.js";
 import { findItemMatches } from "../services/itemMatchingService.js";
+import {
+  ClaimServiceError,
+  lockItemForMutation,
+  runClaimTransaction,
+} from "../services/claimService.js";
 
 const publicItemFields = [
   "_id",
@@ -198,27 +203,33 @@ export async function updateItem(req, res, next) {
   }
 
   try {
-    const ownedItem = await findOwnedItem(req, res);
-    if (!ownedItem) {
-      return;
-    }
-    const updated = await Item.findOneAndUpdate(
-      { _id: ownedItem._id, reportedBy: req.user._id },
-      {
-        $set: {
-          ...parsed.data,
-          ...(parsed.data.location
-            ? { locationKey: normalizeLocation(parsed.data.location) }
-            : {}),
+    const updated = await runClaimTransaction(async (session) => {
+      await lockItemForMutation({
+        itemId: req.params.id,
+        ownerId: req.user._id,
+        session,
+      });
+      return Item.findOneAndUpdate(
+        { _id: req.params.id, reportedBy: req.user._id },
+        {
+          $set: {
+            ...parsed.data,
+            ...(parsed.data.location
+              ? { locationKey: normalizeLocation(parsed.data.location) }
+              : {}),
+          },
         },
-      },
-      { returnDocument: "after", runValidators: true },
-    );
+        { returnDocument: "after", runValidators: true, session },
+      );
+    });
     if (!updated) {
       return res.status(404).json({ success: false, message: "Item not found" });
     }
     return res.json({ success: true, item: toPublicItem(updated) });
   } catch (error) {
+    if (error instanceof ClaimServiceError || error?.code === 11000) {
+      return res.status(error.status ?? 409).json({ success: false, message: error.message, code: error.code });
+    }
     return next(error);
   }
 }
@@ -229,19 +240,26 @@ export async function deleteItem(req, res, next) {
   }
 
   try {
-    const ownedItem = await findOwnedItem(req, res);
-    if (!ownedItem) {
-      return;
-    }
-    const deleted = await Item.findOneAndDelete({
-      _id: ownedItem._id,
-      reportedBy: req.user._id,
+    const deleted = await runClaimTransaction(async (session) => {
+      await lockItemForMutation({
+        itemId: req.params.id,
+        ownerId: req.user._id,
+        session,
+        includeHistory: true,
+      });
+      return Item.findOneAndDelete(
+        { _id: req.params.id, reportedBy: req.user._id },
+        { session },
+      );
     });
     if (!deleted) {
       return res.status(404).json({ success: false, message: "Item not found" });
     }
     return res.json({ success: true, message: "Item deleted" });
   } catch (error) {
+    if (error instanceof ClaimServiceError || error?.code === 11000) {
+      return res.status(error.status ?? 409).json({ success: false, message: error.message, code: error.code });
+    }
     return next(error);
   }
 }

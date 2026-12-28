@@ -60,6 +60,12 @@ const itemSchema = new mongoose.Schema(
       default: "open",
       required: true,
     },
+    coordinationRevision: {
+      type: Number,
+      default: 0,
+      select: false,
+      min: 0,
+    },
     reportedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
