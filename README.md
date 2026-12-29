@@ -33,6 +33,45 @@ The recorded project verification results are:
 
 These are project verification results, not a claim that FindIt is deployed. Browser checks were manual; no automated frontend browser/E2E test suite is configured.
 
+## AI-Assisted Development Using Code0
+
+Code0 was used as a coding assistant during FindIt development. The activities below reflect the implementation and verification recorded for this project; matching assistance did not replace API validation, automated tests, or browser checks.
+
+### 1. Frontend components and API integration
+
+- **Development task:** Build the React application around the existing authentication, item, matching, and claim APIs.
+- **How Code0 assisted:** Implemented reusable UI components, route protection, authentication state, the centralized Axios client, and the dashboard, report, browse, detail, matching, and claim pages using the documented request and response contracts.
+- **Independent verification:** Registration, login, dashboard access, lost/found reporting, browsing, and smart matching were checked in the browser. Frontend ESLint and the production build passed.
+- **Outcome:** The responsive frontend uses the existing backend APIs and displays server-backed application data.
+
+### 2. Backend APIs and request validation
+
+- **Development task:** Implement and maintain authenticated account, item, and claim endpoints with validation and consistent error handling.
+- **How Code0 assisted:** Worked with the Express, Mongoose, Zod, and JWT architecture to build route/controller/service behavior, validate request bodies and query parameters, enforce ownership checks, and document API contracts.
+- **Independent verification:** The recorded full backend test run passed **55 tests with 0 failures**, including authentication, item validation, authorization, pagination, and claim behavior.
+- **Outcome:** The backend rejects invalid and unknown request fields and applies server-side authentication and authorization rather than relying on frontend checks.
+
+### 3. Smart item matching
+
+- **Development task:** Surface plausible lost/found report pairs with explainable score components.
+- **How Code0 assisted:** Implemented the candidate filters and deterministic weighted scoring based on title, category, description, normalized exact location, and incident-date proximity; added component score details and clarified that a match is not proof of ownership.
+- **Independent verification:** Automated matching tests passed, and a browser demonstration returned **84/100**, classified as **Strong Match**.
+- **Outcome:** Users can review ranked possible matches and their score breakdown without the system treating similarity as ownership evidence.
+
+### 4. Ownership claims and dual handover
+
+- **Development task:** Add a private claim lifecycle that protects evidence and prevents inconsistent item or claim state under concurrent requests.
+- **How Code0 assisted:** Implemented claim persistence, validation, authorized claim views and actions, unique indexes, transaction-backed approval and handover, cancellation rules, and cleanup of competing claims when an item is returned.
+- **Independent verification:** The recorded integration suite passed as part of the 55-test backend run. Browser checks verified claim submission, finder approval, both handover confirmations, and successful report resolution.
+- **Outcome:** Evidence is shared only with the claimant and finder; the reports resolve after both parties confirm the handover.
+
+### 5. Debugging and frontend verification
+
+- **Development task:** Investigate the “Invalid request” response on the My reports page at `localhost:5173/reports`.
+- **How Code0 assisted:** Compared the frontend query with the backend’s strict Zod item-query schema and found that the page sent empty `type` and `status` strings. Updated the client to omit unselected filters while keeping supported pagination parameters.
+- **Independent verification:** The original failure was observed in the running frontend. After the fix, frontend ESLint and the production build passed; a post-fix browser retest is not recorded.
+- **Outcome:** The My reports request no longer sends empty enum filters, and the backend validation rules remain unchanged.
+
 ## Technology stack
 
 | Area | Technologies |
